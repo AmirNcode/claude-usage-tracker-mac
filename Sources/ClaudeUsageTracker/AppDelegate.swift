@@ -10,7 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private let auth = AuthManager()
     private let client = UsageClient()
     private let codexClient = CodexUsageClient()
-    private let history = UsageHistoryStore()
+    private let history = UsageHistoryStore(provider: .claude)
+    private let codexHistory = UsageHistoryStore(provider: .codex)
 
     private var statusItem: NSStatusItem!
     private let statusView = StatusBarView()
@@ -266,11 +267,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func finishCodexRefresh(_ result: Result<UsageSnapshot, Error>) {
         codexRequestInFlight = false
-        var delay = prefs.refreshInterval
+        var delay = normalInterval()
         switch result {
         case .success(let snapshot):
             state.codexSnapshot = snapshot
             state.codexError = nil
+            codexHistory.record(snapshot)
             codexFailures = 0
         case .failure(let error):
             AppLog.log("Codex usage refresh failed: \(error)")
@@ -392,7 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func openSettings() {
         if settingsWindow == nil {
             let view = SettingsView(
-                prefs: prefs, state: state, history: history, auth: auth,
+                prefs: prefs, state: state, history: history, codexHistory: codexHistory, auth: auth,
                 onRefreshNow: { [weak self] in self?.refreshAll() },
                 onPrefsChanged: { [weak self] in
                     self?.render()
@@ -420,7 +422,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
             )
             window.title = "Usage Stats"
-            window.contentViewController = NSHostingController(rootView: StatsView(store: history))
+            window.contentViewController = NSHostingController(
+                rootView: StatsView(claudeStore: history, codexStore: codexHistory, state: state))
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
@@ -429,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         statsWindowOpen = true
         NSApp.activate(ignoringOtherApps: true)
         statsWindow?.makeKeyAndOrderFront(nil)
-        refresh() // immediate sample, then faster cadence while open
+        refreshAll() // immediate sample, then faster cadence while open
     }
 
     // NSWindowDelegate: return to the normal poll cadence when Stats closes.

@@ -2,7 +2,23 @@ import Foundation
 import Combine
 import UsageCore
 
-/// Persists usage samples to Application Support and exposes them to the Stats
+/// Whose usage a history or chart shows.
+enum UsageProvider: String, CaseIterable, Identifiable {
+    case claude = "Claude"
+    case codex = "Codex"
+
+    var id: String { rawValue }
+
+    /// Each provider keeps its own file, so Claude's existing history is untouched.
+    var historyFileName: String {
+        switch self {
+        case .claude: return "history.json"
+        case .codex: return "codex-history.json"
+        }
+    }
+}
+
+/// Persists one provider's usage samples to Application Support and exposes them to the Stats
 /// window. History is pruned to the last 14 days.
 final class UsageHistoryStore: ObservableObject {
     @Published private(set) var samples: [UsageSample] = []
@@ -10,11 +26,11 @@ final class UsageHistoryStore: ObservableObject {
     private let maxAge: TimeInterval = 14 * 24 * 3600
     private let fileURL: URL
 
-    init() {
+    init(provider: UsageProvider) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ClaudeUsageTracker", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        fileURL = base.appendingPathComponent("history.json")
+        fileURL = base.appendingPathComponent(provider.historyFileName)
         load()
     }
 

@@ -72,6 +72,9 @@ a timeline that logs each change — e.g. `Jun 15 13:16 — Session 94% (+78) ·
 9% (±0)`. While the window is open the app samples more often so prompt-driven jumps
 show up quickly.
 
+When Codex is connected, a **Claude / Codex** switch above the chart picks whose usage
+the chart and timeline show. Codex readings are recorded only while its gauge is on.
+
 The chart has a range selector above it:
 
 | Range | Shows | Good for |
@@ -177,7 +180,7 @@ sections.
 | **Account** | Connection status, last refreshed time, last error, Log in / Log out, ChatGPT/Codex gauge toggle |
 | **Appearance** | Threshold highlighting (session orange / weekly yellow ≥80%, red ≥100%), custom colors for session & weekly % |
 | **General** | Launch at login, refresh interval (1–15 min), Refresh now |
-| **Data** | Manual entry (backfill a reading at a chosen time), Reset charts |
+| **Data** | Manual entry (backfill a reading at a chosen time), Reset charts — for Claude or Codex |
 | **About** | Version, links to this repo and the issue tracker |
 
 ## How it works

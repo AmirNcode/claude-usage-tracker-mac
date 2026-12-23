@@ -3,11 +3,21 @@ import Charts
 import UsageCore
 
 struct StatsView: View {
-    @ObservedObject var store: UsageHistoryStore
+    @ObservedObject var claudeStore: UsageHistoryStore
+    @ObservedObject var codexStore: UsageHistoryStore
+    @ObservedObject var state: AppState
+
+    @AppStorage("statsProvider") private var selectedProvider = UsageProvider.claude
+
+    /// Without a Codex login or any Codex history there's nothing to switch to.
+    private var codexAvailable: Bool { state.codexConnected || !codexStore.samples.isEmpty }
+    private var provider: UsageProvider { codexAvailable ? selectedProvider : .claude }
+    private var store: UsageHistoryStore { provider == .codex ? codexStore : claudeStore }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if store.samples.count < 2 {
+            header
+            if store.samples.isEmpty {
                 emptyState
             } else {
                 chart
@@ -18,11 +28,34 @@ struct StatsView: View {
         .frame(width: 520, height: 460)
     }
 
+    private var header: some View {
+        HStack {
+            if codexAvailable {
+                Picker("Provider", selection: $selectedProvider) {
+                    ForEach(UsageProvider.allCases) { p in Text(p.rawValue).tag(p) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+            } else {
+                Text("Usage over time").font(.headline)
+            }
+            Spacer()
+            Picker("Range", selection: $rangeRaw) {
+                ForEach(ChartRange.allCases) { r in Text(r.label).tag(r.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 240)
+        }
+        .padding([.horizontal, .top])
+    }
+
     private var emptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: "chart.xyaxis.line").font(.largeTitle).foregroundStyle(.secondary)
             Text("Collecting data…").font(.headline)
-            Text("Usage is recorded each time the app refreshes. Check back after a few cycles — keep this window open to sample faster.")
+            Text("Usage is recorded each time the app refreshes. Check back shortly.")
                 .font(.callout).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 360)
         }
@@ -93,39 +126,28 @@ struct StatsView: View {
 
     private var chart: some View {
         let now = Date()
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Usage over time").font(.headline)
-                Spacer()
-                Picker("Range", selection: $rangeRaw) {
-                    ForEach(ChartRange.allCases) { r in Text(r.label).tag(r.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 240)
-            }
-            Chart(plotData(now: now)) { p in
-                LineMark(
-                    x: .value("Time", p.date),
-                    y: .value("Used %", p.value)
-                )
-                .foregroundStyle(by: .value("Window", p.series))
-                .interpolationMethod(.monotone)
-            }
-            .chartXScale(domain: now.addingTimeInterval(-range.duration)...now)
-            .chartYScale(domain: 0...100)
-            .chartForegroundStyleScale(["Session": Color.accentColor, "Weekly": Color.orange])
-            .chartYAxis { AxisMarks(values: [0, 25, 50, 75, 100]) }
-            .chartXAxis {
-                AxisMarks(values: .stride(by: range.tick.component, count: range.tick.count)) {
-                    AxisGridLine()
-                    AxisTick()
-                    AxisValueLabel(format: range.axisFormat)
-                }
-            }
-            .frame(height: 200)
+        return Chart(plotData(now: now)) { p in
+            LineMark(
+                x: .value("Time", p.date),
+                y: .value("Used %", p.value)
+            )
+            .foregroundStyle(by: .value("Window", p.series))
+            .interpolationMethod(.monotone)
         }
-        .padding()
+        .chartXScale(domain: now.addingTimeInterval(-range.duration)...now)
+        .chartYScale(domain: 0...100)
+        .chartForegroundStyleScale(["Session": Color.accentColor, "Weekly": Color.orange])
+        .chartYAxis { AxisMarks(values: [0, 25, 50, 75, 100]) }
+        .chartXAxis {
+            AxisMarks(values: .stride(by: range.tick.component, count: range.tick.count)) {
+                AxisGridLine()
+                AxisTick()
+                AxisValueLabel(format: range.axisFormat)
+            }
+        }
+        .frame(height: 200)
+        .padding([.horizontal, .bottom])
+        .padding(.top, 4)
     }
 
     // MARK: - Timeline

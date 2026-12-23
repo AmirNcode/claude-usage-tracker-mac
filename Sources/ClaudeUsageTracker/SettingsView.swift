@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var prefs: Preferences
     @ObservedObject var state: AppState
     @ObservedObject var history: UsageHistoryStore
+    @ObservedObject var codexHistory: UsageHistoryStore
     let auth: AuthManager
     var onRefreshNow: () -> Void
     var onPrefsChanged: () -> Void
@@ -205,8 +206,24 @@ struct SettingsView: View {
     @State private var manualStatusIsError = false
     @State private var confirmReset = false
 
+    @State private var selectedDataProvider = UsageProvider.claude
+
+    private var codexDataAvailable: Bool { state.codexConnected || !codexHistory.samples.isEmpty }
+    /// The provider whose history the Data pane edits, and its store.
+    private var dataProvider: UsageProvider { codexDataAvailable ? selectedDataProvider : .claude }
+    private var dataHistory: UsageHistoryStore { dataProvider == .codex ? codexHistory : history }
+
     private var dataTab: some View {
         Form {
+            if codexDataAvailable {
+                Section {
+                    Picker("History", selection: $selectedDataProvider) {
+                        ForEach(UsageProvider.allCases) { p in Text(p.rawValue).tag(p) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+
             Section("Manual entry") {
                 Text("Record a reading the app missed — a session reset it slept through, or a stretch where it couldn't authenticate. Pick the time it happened; the chart redraws around it.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -228,26 +245,26 @@ struct SettingsView: View {
 
             Section("Reset") {
                 Button("Reset charts…", role: .destructive) { confirmReset = true }
-                Text("Erases the \(history.samples.count) stored readings and starts over from the current one. Use it when a sync gap has left the chart drawing a line across data it never collected.")
+                Text("Erases the \(dataHistory.samples.count) stored \(dataProvider.rawValue) readings and starts over from the current one. Use it when a sync gap has left the chart drawing a line across data it never collected.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             Section {
-                Text("History lives in ~/Library/Application Support/ClaudeUsageTracker/history.json and is pruned to the last 14 days.")
+                Text("History lives in ~/Library/Application Support/ClaudeUsageTracker/\(dataProvider.historyFileName) and is pruned to the last 14 days.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .alert("Reset usage charts?", isPresented: $confirmReset) {
+        .alert("Reset \(dataProvider.rawValue) usage charts?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) { resetCharts() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This deletes all \(history.samples.count) recorded readings. It can't be undone.")
+            Text("This deletes all \(dataHistory.samples.count) recorded \(dataProvider.rawValue) readings. It can't be undone.")
         }
     }
 
     private func resetCharts() {
-        history.reset(seeding: state.snapshot)
+        dataHistory.reset(seeding: dataProvider == .codex ? state.codexSnapshot : state.snapshot)
         manualStatus = nil
         onRefreshNow()
     }
@@ -259,7 +276,7 @@ struct SettingsView: View {
             manualStatusIsError = true
             return
         }
-        history.addManual(session: session, weekly: weekly, at: manualDate)
+        dataHistory.addManual(session: session, weekly: weekly, at: manualDate)
         manualSession = ""
         manualWeekly = ""
         manualStatusIsError = false
