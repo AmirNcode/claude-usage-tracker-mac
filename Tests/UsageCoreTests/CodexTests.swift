@@ -34,6 +34,15 @@ func runCodexTests() {
         expect(snapshot.weekly == nil, "weekly should be nil")
     }
 
+    test("Codex weekly-only plan maps to weekly, not session") {
+        let json = #"{"rate_limit":{"primary_window":{"used_percent":40,"limit_window_seconds":604800},"secondary_window":null}}"#
+        let snapshot = try UsageSnapshot.parseCodex(from: Data(json.utf8))
+        expect(snapshot.session == nil, "session should be nil")
+        expectEqual(snapshot.weekly?.utilization, 40.0)
+        expectEqual(UsageFormatter.menuBarTitle(snapshot, missing: "–%"), "–% / 40%")
+        expectEqual(UsageFormatter.sessionLine(snapshot, missing: "–%"), "–%")
+    }
+
     test("Codex parse throws on garbage") {
         expectThrows { _ = try UsageSnapshot.parseCodex(from: Data("nope".utf8)) }
     }

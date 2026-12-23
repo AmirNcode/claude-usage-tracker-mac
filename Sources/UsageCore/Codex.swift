@@ -45,14 +45,25 @@ public struct CodexCredentials: Equatable {
 }
 
 extension UsageSnapshot {
-    /// Parses GET https://chatgpt.com/backend-api/wham/usage: `primary_window` is the
-    /// 5-hour session, `secondary_window` the weekly limit.
+    /// Parses GET https://chatgpt.com/backend-api/wham/usage. Windows are told apart by
+    /// their reported length, so a plan with only a weekly limit isn't shown as a
+    /// session. Without a length, `primary_window` is the 5-hour session and
+    /// `secondary_window` the weekly limit.
     public static func parseCodex(from data: Data) throws -> UsageSnapshot {
         let response = try JSONDecoder().decode(CodexResponse.self, from: data)
-        return UsageSnapshot(
-            session: response.rateLimit?.primaryWindow.map { $0.asWindow() },
-            weekly: response.rateLimit?.secondaryWindow.map { $0.asWindow() }
-        )
+        let primary = response.rateLimit?.primaryWindow
+        let secondary = response.rateLimit?.secondaryWindow
+        var session: UsageWindow?
+        var weekly: UsageWindow?
+        for (window, defaultsToWeekly) in [(primary, false), (secondary, true)] {
+            guard let window else { continue }
+            if window.isLongerThanADay ?? defaultsToWeekly {
+                weekly = weekly ?? window.asWindow()
+            } else {
+                session = session ?? window.asWindow()
+            }
+        }
+        return UsageSnapshot(session: session, weekly: weekly)
     }
 }
 
@@ -78,10 +89,14 @@ private struct CodexWindow: Decodable {
     let usedPercent: Double?
     /// Unix seconds.
     let resetAt: Double?
+    let limitWindowSeconds: Double?
+
+    var isLongerThanADay: Bool? { limitWindowSeconds.map { $0 > 86_400 } }
 
     enum CodingKeys: String, CodingKey {
         case usedPercent = "used_percent"
         case resetAt = "reset_at"
+        case limitWindowSeconds = "limit_window_seconds"
     }
 
     func asWindow() -> UsageWindow {
@@ -118,7 +133,7 @@ public final class CodexUsageClient {
         switch http.statusCode {
         case 200:
             return try UsageSnapshot.parseCodex(from: data)
-        case 401, 403:
+        case 401: // 403 isn't an expired login (e.g. a blocked network), so report it as is
             throw UsageClientError.unauthorized
         case 429:
             let retryAfter = (http.value(forHTTPHeaderField: "Retry-After")).flatMap(TimeInterval.init)

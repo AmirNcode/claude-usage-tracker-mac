@@ -160,7 +160,8 @@ a ChatGPT plan (Plus, Pro, …), a **second gauge** appears to the right of Clau
 with the same layout: outer ring = Codex's 5-hour window, inner pie = its weekly
 limit. The menu gets a **ChatGPT** section with both reset times.
 
-The app reads `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`) **read-only** and
+The app reads `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`, if that variable is
+set in the app's own environment, which a shell profile doesn't do) **read-only** and
 calls the same `chatgpt.com/backend-api/wham/usage` endpoint the CLI's `/status`
 uses. It never refreshes Codex's token — Codex rotates it on use, so if it expires
 just run `codex` once. API-key logins have no usage windows and are ignored.

@@ -5,27 +5,32 @@ import Foundation
 /// the agreed display format regardless of system locale.
 public enum UsageFormatter {
     /// Menu bar title, e.g. "30% / 60%". Placeholders when no data: "–% / –%".
-    public static func menuBarTitle(_ snapshot: UsageSnapshot?) -> String {
+    /// `missing` is what a window absent from the snapshot shows as.
+    public static func menuBarTitle(_ snapshot: UsageSnapshot?, missing: String = "0%") -> String {
         guard let snapshot else { return "–% / –%" }
-        return "\(percent(snapshot.session)) / \(percent(snapshot.weekly))"
+        return "\(percent(snapshot.session, missing: missing)) / \(percent(snapshot.weekly, missing: missing))"
     }
 
     /// First menu line, e.g. "30% - 17:00" (local time). "30%" if no reset time.
-    public static func sessionLine(_ snapshot: UsageSnapshot, timeZone: TimeZone = .current) -> String {
-        line(for: snapshot.session, dateFormat: "HH:mm", timeZone: timeZone)
+    public static func sessionLine(_ snapshot: UsageSnapshot, timeZone: TimeZone = .current,
+                                   missing: String = "0%") -> String {
+        line(for: snapshot.session, dateFormat: "HH:mm", timeZone: timeZone, missing: missing)
     }
 
     /// Second menu line, e.g. "60% - Mon 06:00" (local time). "60%" if no reset time.
-    public static func weeklyLine(_ snapshot: UsageSnapshot, timeZone: TimeZone = .current) -> String {
-        line(for: snapshot.weekly, dateFormat: "EEE HH:mm", timeZone: timeZone)
+    public static func weeklyLine(_ snapshot: UsageSnapshot, timeZone: TimeZone = .current,
+                                  missing: String = "0%") -> String {
+        line(for: snapshot.weekly, dateFormat: "EEE HH:mm", timeZone: timeZone, missing: missing)
     }
 
-    private static func percent(_ window: UsageWindow?) -> String {
-        "\(Int((window?.utilization ?? 0).rounded()))%"
+    private static func percent(_ window: UsageWindow?, missing: String) -> String {
+        guard let window else { return missing }
+        return "\(Int(window.utilization.rounded()))%"
     }
 
-    private static func line(for window: UsageWindow?, dateFormat: String, timeZone: TimeZone) -> String {
-        let pct = percent(window)
+    private static func line(for window: UsageWindow?, dateFormat: String, timeZone: TimeZone,
+                             missing: String) -> String {
+        let pct = percent(window, missing: missing)
         guard let resetsAt = window?.resetsAt else { return pct }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
