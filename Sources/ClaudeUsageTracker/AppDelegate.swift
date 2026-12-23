@@ -9,12 +9,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private let state = AppState()
     private let auth = AuthManager()
     private let client = UsageClient()
+    private let codexClient = CodexUsageClient()
     private let history = UsageHistoryStore()
 
     private var statusItem: NSStatusItem!
     private let statusView = StatusBarView()
     private var sessionItem: NSMenuItem!
     private var weeklyItem: NSMenuItem!
+    private var claudeHeaderItem: NSMenuItem!
+    private var codexHeaderItem: NSMenuItem!
+    private var codexSessionItem: NSMenuItem!
+    private var codexWeeklyItem: NSMenuItem!
     private var settingsWindow: NSWindow?
     private var statsWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
@@ -28,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var consecutiveFailures = 0
     private let maxBackoff: TimeInterval = 30 * 60
 
+    // Codex polls on its own timer with its own backoff.
+    private var codexPollWorkItem: DispatchWorkItem?
+    private var codexFailures = 0
+    private var codexRequestInFlight = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: statusView.preferredWidth)
         statusItem.menu = buildMenu()
@@ -35,7 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             statusView.frame = button.bounds
             statusView.autoresizingMask = [.width, .height]
             button.addSubview(statusView)
-            button.setAccessibilityLabel("Claude usage")
         }
         render()
 
@@ -54,12 +63,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             .store(in: &cancellables)
 
+        // Fetch as soon as the ChatGPT gauge is switched on; stop polling when off.
+        prefs.$showCodex
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main) // after the property has actually changed
+            .sink { [weak self] _ in self?.refreshCodex() }
+            .store(in: &cancellables)
+
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake),
             name: NSWorkspace.didWakeNotification, object: nil
         )
 
-        refresh()
+        refreshAll()
 
         // Dev affordance for verification: `--open-stats` shows the Stats window
         // immediately (no menu interaction needed).
@@ -84,12 +101,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.autoenablesItems = false
         menu.delegate = self
 
+        claudeHeaderItem = NSMenuItem.sectionHeader(title: "Claude")
         sessionItem = NSMenuItem(title: "Loading…", action: nil, keyEquivalent: "")
         weeklyItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        sessionItem.isEnabled = false
-        weeklyItem.isEnabled = false
-        menu.addItem(sessionItem)
-        menu.addItem(weeklyItem)
+        codexHeaderItem = NSMenuItem.sectionHeader(title: "ChatGPT")
+        codexSessionItem = NSMenuItem(title: "Loading…", action: nil, keyEquivalent: "")
+        codexWeeklyItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        for item in [claudeHeaderItem!, sessionItem!, weeklyItem!,
+                     codexHeaderItem!, codexSessionItem!, codexWeeklyItem!] {
+            item.isEnabled = false
+            menu.addItem(item)
+        }
         menu.addItem(.separator())
 
         add(menu, "Stats…", #selector(openStats), key: "s")
@@ -117,7 +139,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             sessionItem.title = statusLineWhenNoData()
             weeklyItem.title = ""
         }
+
+        let codexVisible = showsCodex
+        claudeHeaderItem.isHidden = !codexVisible
+        for item in [codexHeaderItem!, codexSessionItem!, codexWeeklyItem!] { item.isHidden = !codexVisible }
+        if let snapshot = state.codexSnapshot {
+            codexSessionItem.title = "Session   " + UsageFormatter.sessionLine(snapshot, missing: "–%")
+            codexWeeklyItem.title  = "Weekly    " + UsageFormatter.weeklyLine(snapshot, missing: "–%")
+            codexWeeklyItem.isHidden = !codexVisible
+        } else {
+            codexSessionItem.title = state.codexError ?? "Loading…"
+            codexWeeklyItem.isHidden = true
+        }
     }
+
+    /// The ChatGPT gauge shows when enabled and the Codex CLI is logged in.
+    private var showsCodex: Bool { prefs.showCodex && state.codexConnected }
 
     private func statusLineWhenNoData() -> String {
         switch auth.source {
@@ -128,14 +165,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     /// Updates the ring/pie icon and stacked percentages in the menu bar.
     private func renderStatusItem(_ snapshot: UsageSnapshot?) {
+        // Claude omits a window that hasn't started, so missing means 0%. For Codex it
+        // means the plan has no such limit, so leave it blank.
+        var gauges = [gauge(for: snapshot, missing: 0)]
+        var tooltip = snapshot.map { UsageFormatter.menuBarTitle($0) }
+        if showsCodex {
+            gauges.append(gauge(for: state.codexSnapshot, missing: nil))
+            let parts = [
+                tooltip.map { "Claude " + $0 },
+                state.codexSnapshot.map { "ChatGPT " + UsageFormatter.menuBarTitle($0, missing: "–%") },
+            ].compactMap { $0 }
+            tooltip = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+        statusView.content = StatusBarView.Content(gauges: gauges)
+        statusItem.length = statusView.preferredWidth
+        statusItem.button?.toolTip = tooltip
+        statusItem.button?.setAccessibilityLabel(showsCodex ? "Claude and ChatGPT usage" : "Claude usage")
+    }
+
+    private func gauge(for snapshot: UsageSnapshot?, missing: Double?) -> StatusBarView.Gauge {
         let session = snapshot?.session?.utilization
         let weekly = snapshot?.weekly?.utilization
         let sessionLevel = UsageLevel(utilization: session, thresholdsEnabled: prefs.thresholdsEnabled)
         let weeklyLevel = UsageLevel(utilization: weekly, thresholdsEnabled: prefs.thresholdsEnabled)
         let hasData = snapshot != nil
-        statusView.content = StatusBarView.Content(
-            session: hasData ? (session ?? 0) : nil,
-            weekly: hasData ? (weekly ?? 0) : nil,
+        return StatusBarView.Gauge(
+            session: hasData ? (session ?? missing) : nil,
+            weekly: hasData ? (weekly ?? missing) : nil,
             sessionRingColor: AppColors.ringColor(level: sessionLevel, warning: AppColors.sessionWarning),
             weeklyRingColor: AppColors.ringColor(level: weeklyLevel, warning: AppColors.weeklyWarning),
             sessionTextColor: AppColors.color(level: sessionLevel, warning: AppColors.sessionWarning,
@@ -143,7 +199,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             weeklyTextColor: AppColors.color(level: weeklyLevel, warning: AppColors.weeklyWarning,
                                              customHex: prefs.weeklyColorHex)
         )
-        statusItem.button?.toolTip = hasData ? UsageFormatter.menuBarTitle(snapshot) : nil
     }
 
     /// Refresh the cached source/line text when the menu is about to show.
@@ -154,10 +209,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: - Polling
 
-    @objc private func refreshNow() { refresh() }
+    @objc private func refreshNow() { refreshAll() }
 
     @objc private func didWake() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.refresh() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.refreshAll() }
+    }
+
+    private func refreshAll() {
+        refresh()
+        refreshCodex()
     }
 
     private func refresh() {
@@ -171,6 +231,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             } catch {
                 await MainActor.run { self.onFailure(error) }
             }
+        }
+    }
+
+    /// Fetches ChatGPT/Codex usage and schedules the next poll. Runs on its own timer,
+    /// so neither provider's failures or backoff delay the other.
+    private func refreshCodex() {
+        codexPollWorkItem?.cancel()
+        guard prefs.showCodex else { return }
+        let credentials = (try? Data(contentsOf: CodexCredentials.defaultFileURL()))
+            .flatMap(CodexCredentials.parse)
+        state.codexConnected = credentials != nil
+        guard let credentials else {
+            state.codexSnapshot = nil
+            state.codexError = nil
+            codexFailures = 0
+            render()
+            scheduleNextCodexPoll(after: prefs.refreshInterval) // notice a later login
+            return
+        }
+        guard !codexRequestInFlight else { return } // its completion schedules the next poll
+        codexRequestInFlight = true
+        Task { [weak self] in
+            guard let self else { return }
+            let result: Result<UsageSnapshot, Error>
+            do {
+                result = .success(try await self.codexClient.fetchUsage(credentials: credentials))
+            } catch {
+                result = .failure(error)
+            }
+            await MainActor.run { self.finishCodexRefresh(result) }
+        }
+    }
+
+    private func finishCodexRefresh(_ result: Result<UsageSnapshot, Error>) {
+        codexRequestInFlight = false
+        var delay = prefs.refreshInterval
+        switch result {
+        case .success(let snapshot):
+            state.codexSnapshot = snapshot
+            state.codexError = nil
+            codexFailures = 0
+        case .failure(let error):
+            AppLog.log("Codex usage refresh failed: \(error)")
+            state.codexError = friendlyCodexError(error)
+            codexFailures += 1
+            delay = max(delay, backoffDelay(failures: codexFailures))
+            if case UsageClientError.unauthorized = error {
+                // Won't recover until the user runs `codex`, so show the error in the
+                // menu instead of numbers that would stay frozen.
+                state.codexSnapshot = nil
+            }
+            if case UsageClientError.rateLimited(let retryAfter?) = error {
+                delay = max(delay, retryAfter)
+            }
+        }
+        render()
+        scheduleNextCodexPoll(after: delay)
+    }
+
+    private func scheduleNextCodexPoll(after delay: TimeInterval) {
+        codexPollWorkItem?.cancel()
+        guard prefs.showCodex else { return }
+        let work = DispatchWorkItem { [weak self] in self?.refreshCodex() }
+        codexPollWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func friendlyCodexError(_ error: Error) -> String {
+        switch error {
+        case UsageClientError.unauthorized: return "Codex login expired — run `codex` to refresh it"
+        case UsageClientError.rateLimited: return "Rate limited — backing off"
+        case let error as UsageClientError: return error.description
+        case let error as URLError: return error.localizedDescription
+        default: return "Unexpected response from ChatGPT"
         }
     }
 
@@ -224,16 +358,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         state.lastError = friendlyError(error)
         render()
 
-        var delay = max(backoffDelay(), normalInterval())
+        var delay = max(backoffDelay(failures: consecutiveFailures), normalInterval())
         if case UsageClientError.rateLimited(let retryAfter) = error, let retryAfter {
             delay = max(delay, retryAfter)
         }
         scheduleNextPoll(after: delay)
     }
 
-    private func backoffDelay() -> TimeInterval {
+    private func backoffDelay(failures: Int) -> TimeInterval {
         let base = prefs.refreshInterval
-        let scaled = base * pow(2, Double(min(consecutiveFailures, 6)))
+        let scaled = base * pow(2, Double(min(failures, 6)))
         return min(scaled, maxBackoff)
     }
 
@@ -259,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if settingsWindow == nil {
             let view = SettingsView(
                 prefs: prefs, state: state, history: history, auth: auth,
-                onRefreshNow: { [weak self] in self?.refresh() },
+                onRefreshNow: { [weak self] in self?.refreshAll() },
                 onPrefsChanged: { [weak self] in
                     self?.render()
                     self?.applyLaunchAtLogin(self?.prefs.launchAtLogin ?? true)
