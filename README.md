@@ -163,6 +163,13 @@ a ChatGPT plan (Plus, Pro, …), a **second gauge** appears to the right of Clau
 with the same layout: outer ring = Codex's 5-hour window, inner pie = its weekly
 limit. The menu gets a **ChatGPT** section with both reset times.
 
+A thin divider separates the two gauges. Between each chart and its percentages
+you’ll see an orange crab for Claude and a blue astronaut for ChatGPT/Codex.
+Each mascot reacts to its own higher usage reading (session or weekly).
+At 50% it focuses, at 75% it looks tired, at 90% it looks exhausted, and at
+100% it sleeps. It perks up again as usage drops. These expressions work
+independently of the color highlighting setting.
+
 The app reads `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`, if that variable is
 set in the app's own environment, which a shell profile doesn't do) **read-only** and
 calls the same `chatgpt.com/backend-api/wham/usage` endpoint the CLI's `/status`

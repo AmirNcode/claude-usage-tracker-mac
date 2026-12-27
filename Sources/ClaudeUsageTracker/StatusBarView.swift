@@ -2,7 +2,8 @@ import AppKit
 
 /// Compact menu bar content: one gauge per provider (Claude, then ChatGPT/Codex),
 /// each a progress icon (outer ring = 5-hour session, inner pie = weekly) with the
-/// two percentages stacked to its right (session on top, weekly below).
+/// two percentages stacked to its right (session on top, weekly below). With both
+/// providers showing, a mascot sits between each chart and its percentages.
 ///
 /// Lives inside the status item's button and draws with the button's effective
 /// appearance, so `labelColor` follows the menu bar's light/dark tint. It ignores
@@ -28,9 +29,9 @@ final class StatusBarView: NSView {
 
     private let iconSize: CGFloat = 16
     private let ringWidth: CGFloat = 2
-    private let spacing: CGFloat = 4
+    private var paired: Bool { content.gauges.count == 2 }
     private let padding: CGFloat = 4
-    private let gaugeSpacing: CGFloat = 6
+    private let gaugeSpacing: CGFloat = 8
     private let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
 
     /// Width of the text column, sized for the widest value ("100%") so the item
@@ -39,9 +40,10 @@ final class StatusBarView: NSView {
         ceil(("100%" as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    private var gaugeWidth: CGFloat { iconSize + spacing + textWidth }
+    private var gaugeWidth: CGFloat {
+        iconSize + (paired ? UsageMascot.size + 3 : 4) + textWidth
+    }
 
-    /// Total width the status item needs for the current number of gauges.
     var preferredWidth: CGFloat {
         let count = CGFloat(max(content.gauges.count, 1))
         return padding + count * gaugeWidth + (count - 1) * gaugeSpacing + padding
@@ -57,10 +59,28 @@ final class StatusBarView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         // Resolve dynamic colors (labelColor) against the menu bar's appearance.
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            var x = padding
             for (index, gauge) in content.gauges.enumerated() {
-                let x = padding + CGFloat(index) * (gaugeWidth + gaugeSpacing)
+                if index > 0 {
+                    NSColor.labelColor.withAlphaComponent(0.35).setFill()
+                    NSRect(x: x + gaugeSpacing / 2, y: bounds.midY - iconSize / 2,
+                           width: 1, height: iconSize).fill()
+                    x += gaugeSpacing
+                }
                 drawIcon(gauge, x: x)
-                drawText(gauge, x: x + iconSize + spacing)
+                let chartEnd = x + iconSize
+                x += gaugeWidth
+                if paired {
+                    let mascot: UsageMascot = index == 0 ? .claude : .codex
+                    // Center in the visible gap, including unused space in the text column.
+                    let widest = [gauge.session, gauge.weekly].map {
+                        (percent($0) as NSString).size(withAttributes: [.font: font]).width
+                    }.max() ?? textWidth
+                    let textStart = x - (textWidth + widest) / 2
+                    mascot.draw(center: NSPoint(x: (chartEnd + textStart) / 2, y: bounds.midY),
+                                mood: .init(session: gauge.session, weekly: gauge.weekly))
+                }
+                drawText(gauge, x: x - textWidth)
             }
         }
     }
@@ -130,7 +150,7 @@ final class StatusBarView: NSView {
 
     private func draw(_ text: String, color: NSColor, in rect: NSRect) {
         let style = NSMutableParagraphStyle()
-        style.alignment = .right
+        style.alignment = paired ? .center : .right
         (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin], attributes: [
             .font: font, .foregroundColor: color, .paragraphStyle: style,
         ])

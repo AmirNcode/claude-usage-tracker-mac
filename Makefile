@@ -25,3 +25,9 @@ status:
 
 clean:
 	rm -rf .build build
+
+.PHONY: preview
+preview:
+	mkdir -p build
+	swiftc Sources/ClaudeUsageTracker/UsageMascot.swift Sources/ClaudeUsageTracker/StatusBarView.swift Tests/MenuBarPreview/main.swift -o build/MenuBarPreview
+	build/MenuBarPreview
